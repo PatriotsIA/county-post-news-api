@@ -5031,6 +5031,28 @@ const countyNativeSources: CountyNativeSource[] = [
 
 const directSources: DirectSource[] = [
   {
+    name: "City of Llano Agenda Center",
+    url: "https://www.cityofllano.com/RSSFeed.aspx?ModID=65&CID=All-0",
+    mediaType: "article",
+    topics: ["general", "politics"],
+    counties: ["texas/llano"],
+    coverage: "local",
+    maxAgeDays: 7,
+    maxItems: 3,
+    trustedForCountyTier: true,
+  },
+  {
+    name: "City of Llano News Flash",
+    url: "https://www.cityofllano.com/RSSFeed.aspx?ModID=1&CID=All-0",
+    mediaType: "article",
+    topics: ["general"],
+    counties: ["texas/llano"],
+    coverage: "local",
+    maxAgeDays: 7,
+    maxItems: 3,
+    trustedForCountyTier: true,
+  },
+  {
     name: "NPR News",
     url: "https://feeds.npr.org/1001/rss.xml",
     mediaType: "article",
