@@ -83,7 +83,7 @@ function matchesScope(item: NewsFeedItem, scope: FeedScope, trustedSources: Dire
     return includesTerm(fullHaystack, state.name.toLowerCase()) || includesTerm(fullHaystack, state.abbr.toLowerCase());
   }
 
-  return matchesCountyScope(item, state, [scope.county]) || isTrustedCountySource(item, trustedSources, scope.county);
+  return textMentionsCounty(fullHaystack, scope.county, state) || isTrustedCountySource(item, trustedSources, scope.county);
 }
 
 function matchesCountyScope(item: NewsFeedItem, state: StateSite, counties: CountySite[]) {
@@ -206,7 +206,19 @@ function itemHaystack(item: NewsFeedItem) {
   return `${itemContent(item)} ${item.source || ""}`.toLowerCase();
 }
 
+// Cache only the fixed editorial and state vocabulary. County and town names
+// can vary across thousands of desks during the life of a Lambda instance.
+const fixedTerms = new Set([...stateNames, ...Object.values(categoryRules).flatMap(
+  ({ include = [], exclude = [] }) => [...include, ...exclude],
+)]);
+const fixedPatterns = new Map<string, RegExp>();
+
 function includesTerm(value: string, term: string) {
-  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i").test(value);
+  let pattern = fixedPatterns.get(term);
+  if (!pattern) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pattern = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i");
+    if (fixedTerms.has(term)) fixedPatterns.set(term, pattern);
+  }
+  return pattern.test(value);
 }
