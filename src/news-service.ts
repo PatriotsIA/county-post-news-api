@@ -122,7 +122,7 @@ async function withCountyCoverage(feed: FeedResponse, scope: FeedScope, topic: T
       )), config.maxLimit,
     );
     marketCount = marketItems.length;
-    items = dedupeItems(prioritizeUniqueItems(items, marketItems, limit));
+    items = dedupeItems([...items, ...marketItems]).slice(0, limit);
     sourcesUsed = Array.from(new Set([...sourcesUsed, ...marketPlan.sourcesUsed]));
   }
 
@@ -137,7 +137,7 @@ async function withCountyCoverage(feed: FeedResponse, scope: FeedScope, topic: T
         config.maxLimit,
       );
       nearbyCount = nearbyItems.length;
-      items = dedupeItems(prioritizeUniqueItems(items, nearbyItems, limit));
+      items = dedupeItems([...items, ...nearbyItems]).slice(0, limit);
       sourcesUsed = Array.from(new Set([...sourcesUsed, ...fallbackPlan.sourcesUsed]));
     }
   }
@@ -448,28 +448,21 @@ function recentItems(items: NewsFeedItem[]) {
 }
 
 function dedupeItems(items: NewsFeedItem[]) {
-  const accepted: Array<{ link: string; title: string; image: string; item: NewsFeedItem }> = [];
+  const accepted: StoryComparison[] = [];
+  const links = new Set<string>();
+  const images = new Set<string>();
   return items.filter((item) => {
-    const title = normalizeTitle(item.title, item.source);
     const link = normalizeDedupeKey(item.link);
     const image = normalizeImageKey(item.imageUrl);
-    if (accepted.some((existing) => existing.link === link || (image && existing.image === image) || isNearDuplicate(item, title, existing.item, existing.title))) return false;
-    accepted.push({ link, title, image, item });
+    if (links.has(link) || (image && images.has(image))) return false;
+
+    const story = prepareStoryComparison(item);
+    if (accepted.some((existing) => isNearDuplicate(story, existing))) return false;
+    accepted.push(story);
+    links.add(link);
+    if (image) images.add(image);
     return true;
   });
-}
-
-function prioritizeUniqueItems(primaryItems: NewsFeedItem[], fallbackItems: NewsFeedItem[], maxItems: number) {
-  const accepted: Array<{ link: string; title: string; image: string; item: NewsFeedItem }> = [];
-  const addUnique = (item: NewsFeedItem) => {
-    const title = normalizeTitle(item.title, item.source);
-    const link = normalizeDedupeKey(item.link);
-    const image = normalizeImageKey(item.imageUrl);
-    if (accepted.some((existing) => existing.link === link || (image && existing.image === image) || isNearDuplicate(item, title, existing.item, existing.title))) return false;
-    accepted.push({ link, title, image, item });
-    return true;
-  };
-  return [...primaryItems.filter(addUnique), ...fallbackItems.filter(addUnique)].slice(0, maxItems);
 }
 
 function normalizeTitle(value: string, source?: string) {
@@ -483,35 +476,52 @@ function normalizeTitle(value: string, source?: string) {
     .trim();
 }
 
-function isNearDuplicate(item: NewsFeedItem, title: string, existingItem: NewsFeedItem, existingTitle: string) {
-  if (!title || !existingTitle) return false;
-  if (isDistinctRecurringEdition(item, title, existingItem, existingTitle)) return false;
-  if (title === existingTitle || title.includes(existingTitle) || existingTitle.includes(title)) return true;
+type StoryComparison = ReturnType<typeof prepareStoryComparison>;
 
-  const titleSimilarity = tokenSimilarity(title, existingTitle);
-  if (titleSimilarity >= 0.82) return true;
-  if (samePublisher(item, existingItem) && sharesEventContext(title, existingTitle)) return true;
-
-  if (!isDvidsItem(item) || !isDvidsItem(existingItem)) return false;
-  const description = normalizeTitle(item.description || "");
-  const existingDescription = normalizeTitle(existingItem.description || "");
-  return description.length >= 36 && existingDescription.length >= 36 && tokenSimilarity(description, existingDescription) >= 0.72;
+function prepareStoryComparison(item: NewsFeedItem) {
+  const title = normalizeTitle(item.title, item.source);
+  const words = title.split(" ");
+  const description = isDvidsItem(item) ? normalizeTitle(item.description || "") : "";
+  return {
+    title,
+    tokens: new Set(words.filter((word) => word.length > 2)),
+    stems: new Set(words.map(stemToken).filter((word) => word.length > 2)),
+    publisher: publisherKey(item.source),
+    publishedAt: timestamp(item.publishedAt),
+    descriptionTokens: description.length >= 36
+      ? new Set(description.split(" ").filter((word) => word.length > 2))
+      : undefined,
+  };
 }
 
-function tokenSimilarity(left: string, right: string) {
-  const leftTokens = new Set(left.split(" ").filter((token) => token.length > 2));
-  const rightTokens = new Set(right.split(" ").filter((token) => token.length > 2));
-  if (!leftTokens.size || !rightTokens.size) return 0;
-
-  const shared = [...leftTokens].filter((token) => rightTokens.has(token)).length;
-  return shared / (leftTokens.size + rightTokens.size - shared);
+function isNearDuplicate(left: StoryComparison, right: StoryComparison) {
+  if (!left.title || !right.title) return false;
+  const samePublisher = Boolean(left.publisher && left.publisher === right.publisher);
+  if (samePublisher && isDistinctRecurringEdition(left, right)) return false;
+  if (left.title.includes(right.title) || right.title.includes(left.title)) return true;
+  if (tokenSimilarity(left.tokens, right.tokens) >= 0.82) return true;
+  if (samePublisher && sharesEventContext(left.stems, right.stems)) return true;
+  return Boolean(left.descriptionTokens && right.descriptionTokens &&
+    tokenSimilarity(left.descriptionTokens, right.descriptionTokens) >= 0.72);
 }
 
-function sharesEventContext(left: string, right: string) {
-  const leftTokens = new Set(left.split(" ").map(stemToken).filter((token) => token.length > 2));
-  const rightTokens = new Set(right.split(" ").map(stemToken).filter((token) => token.length > 2));
-  const shared = [...leftTokens].filter((token) => rightTokens.has(token));
-  return shared.length >= 3 && shared.some((token) => !genericStoryTokens.has(token));
+function tokenSimilarity(left: Set<string>, right: Set<string>) {
+  if (!left.size || !right.size) return 0;
+  let shared = 0;
+  for (const token of left) if (right.has(token)) shared++;
+  return shared / (left.size + right.size - shared);
+}
+
+function sharesEventContext(left: Set<string>, right: Set<string>) {
+  let shared = 0;
+  let hasSpecificToken = false;
+  for (const token of left) {
+    if (!right.has(token)) continue;
+    shared++;
+    if (!genericStoryTokens.has(token)) hasSpecificToken = true;
+    if (shared >= 3 && hasSpecificToken) return true;
+  }
+  return false;
 }
 
 function stemToken(token: string) {
@@ -522,32 +532,14 @@ function stemToken(token: string) {
 const genericStoryTokens = new Set(["county", "local", "news", "official", "officials", "report", "update", "today"]);
 const recurringSeriesTokens = new Set(["report", "reports", "log", "logs", "blotter", "briefing", "roundup"]);
 
-function isDistinctRecurringEdition(
-  item: NewsFeedItem,
-  title: string,
-  existingItem: NewsFeedItem,
-  existingTitle: string,
-) {
-  if (!samePublisher(item, existingItem)) return false;
-  const publishedAt = timestamp(item.publishedAt);
-  const existingPublishedAt = timestamp(existingItem.publishedAt);
-  if (publishedAt === undefined || existingPublishedAt === undefined) return false;
-  if (Math.abs(publishedAt - existingPublishedAt) < 48 * 60 * 60 * 1000) return false;
-
-  const titleTokens = title.split(" ");
-  const existingTitleTokens = existingTitle.split(" ");
-  return (
-    title === existingTitle ||
-    [...recurringSeriesTokens].some(
-      (token) => titleTokens.includes(token) && existingTitleTokens.includes(token),
-    )
-  );
-}
-
-function samePublisher(left: NewsFeedItem, right: NewsFeedItem) {
-  const leftPublisher = publisherKey(left.source);
-  const rightPublisher = publisherKey(right.source);
-  return Boolean(leftPublisher && leftPublisher === rightPublisher);
+function isDistinctRecurringEdition(left: StoryComparison, right: StoryComparison) {
+  if (left.publishedAt === undefined || right.publishedAt === undefined) return false;
+  if (Math.abs(left.publishedAt - right.publishedAt) < 48 * 60 * 60 * 1000) return false;
+  if (left.title === right.title) return true;
+  for (const token of recurringSeriesTokens) {
+    if (left.tokens.has(token) && right.tokens.has(token)) return true;
+  }
+  return false;
 }
 
 function publisherKey(value?: string) {
