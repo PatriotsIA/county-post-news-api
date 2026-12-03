@@ -586,6 +586,24 @@ describe("handleRequest", () => {
     expect(body.items[0].title).toBe("Polk County Arkansas approves new road project");
   });
 
+  it("keeps a distinct story whose link appeared only on a rejected duplicate", async () => {
+    clearCache();
+    const feed = duplicateTitleRss.replace("</channel>", `<item>
+      <guid>library-opening</guid>
+      <title>Mena opens a library on Main Street</title>
+      <link>https://publisher-two.example/polk-road-project</link>
+      <source>City Desk</source>
+    </item></channel>`);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(feed, { status: 200 })));
+
+    const response = await handleRequest({
+      method: "GET", path: "/v1/feeds/national/general", query: new URLSearchParams("limit=10"),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.parse(response.body).items.map((item: { id: string }) => item.id).sort())
+      .toEqual(["duplicate-one", "library-opening"]);
+  });
+
   it("keeps only one DVIDS item when image titles are near duplicates", async () => {
     clearCache();
     vi.stubGlobal(
